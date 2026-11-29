@@ -1,0 +1,46 @@
+@Tracker_HostAddress = https://localhost:7143
+@Email = reader@example.com
+@Password = YOUR_TEST_PASSWORD
+@BookId = 1
+
+POST {{Tracker_HostAddress}}/register
+Content-Type: application/json
+
+{
+  "email": "{{Email}}",
+  "password": "{{Password}}"
+}
+
+###
+
+# @name login
+POST {{Tracker_HostAddress}}/login
+Content-Type: application/json
+
+{
+  "email": "{{Email}}",
+  "password": "{{Password}}"
+}
+
+###
+
+GET {{Tracker_HostAddress}}/books
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Accept: application/json
+
+###
+
+POST {{Tracker_HostAddress}}/books
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "title": "Дюна",
+  "author": "Фрэнк Герберт"
+}
+
+###
+
+GET {{Tracker_HostAddress}}/books/{{BookId}}
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Accept: application/json
