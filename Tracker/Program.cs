@@ -47,3 +47,5 @@ app.MapControllers();
 app.MapIdentityApi<IdentityUser>();
 
 app.Run();
+
+public partial class Program { }
