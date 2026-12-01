@@ -19,6 +19,11 @@ namespace Tracker.Data
                 .HasOne<IdentityUser>()
                 .WithMany()
                 .HasForeignKey(book => book.OwnerId);
+
+            builder.Entity<BookNote>()
+                .HasOne<Book>()
+                .WithMany()
+                .HasForeignKey(note => note.BookId);
         }
         public DbSet<Book> Books => Set<Book>();
     }
