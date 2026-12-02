@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using Tracker.Data;
 using Tracker.Models;
+using Tracker.Services;
 using static Microsoft.EntityFrameworkCore.DbLoggerCategory;
 
 namespace Tracker.Controllers;
@@ -26,41 +27,43 @@ public class BookController : ControllerBase
         };
     }
 
+    private readonly BookNotesService _notes;
+
+    private readonly BookService _books;
+
     private string CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier)
         ?? throw new InvalidOperationException("User doesnt have ID");
 
-    private IQueryable<Book> MyBooks()
-    {
-        var ownerId = CurrentUserId;
-        return _db.Books.Where(book => book.OwnerId == ownerId);
-    }
-
     private readonly BooksDbContext _db;
-    public BookController(BooksDbContext db)
+    public BookController(BooksDbContext db, BookNotesService notes, BookService books)
     {
         _db = db;
+        _notes = notes;
+        _books = books;
     }
+
+    [HttpPatch("{bookId:int}/notes/{noteId:int}")] //
+    public async Task<ActionResult<BookNote>> PatchNote([FromBody] BookNoteRequest request, [FromRoute] int bookId, [FromRoute] int noteId)
+    {
+        var note = await _notes.UpdateTextAsync(bookId, noteId, CurrentUserId, request.Text);
+
+        if (note is null) 
+        {
+            return NotFound();
+        }
+        return Ok(note);
+    }
+
 
     [HttpPost("{bookId:int}/notes")]
     public async Task<ActionResult<BookNote>> PostNote(int bookId,
         [FromBody] BookNoteRequest request) 
     {
-        var bookExists = await MyBooks().AnyAsync(book => book.Id == bookId);
-
-        if (!bookExists)
+        var note = await _notes.PostBookNoteAsync(bookId, request.Text, CurrentUserId);
+        if (note is null)
         {
             return NotFound();
         }
-
-        var note = new BookNote
-        {
-            BookId = bookId,
-            Text = request.Text,
-            CreatedAt = DateTime.UtcNow,
-        };
-
-        _db.Set<BookNote>().Add(note);
-        await _db.SaveChangesAsync();
 
         return StatusCode(StatusCodes.Status201Created, note);
     }
@@ -68,17 +71,11 @@ public class BookController : ControllerBase
     [HttpGet("{bookId:int}/notes")]
     public async Task<ActionResult<List<BookNote>>> GetNotes(int bookId) 
     {
-        var bookExists = await MyBooks().AnyAsync(book => book.Id == bookId);
-
-        if (!bookExists)
+        var notes = await _notes.GetBookNotesAsync(bookId, CurrentUserId);
+        if (notes is null)
         {
             return NotFound();
         }
-
-        var notes = await _db.Set<BookNote>()
-            .Where(note => note.BookId == bookId)
-            .OrderBy(note => note.Id)
-            .ToListAsync();
 
         return Ok(notes);
     }
@@ -86,28 +83,18 @@ public class BookController : ControllerBase
     [HttpDelete("{bookId:int}/notes/{noteId:int}")]
     public async Task<IActionResult> DeleteNote(int bookId, int noteId) 
     {
-        var bookExists = await MyBooks().AnyAsync(book => book.Id == bookId);
-
-        if (!bookExists)
-        {
-            return NotFound();
-        }
-
-        var deletedCount = await _db.Set<BookNote>()
-            .Where(note => note.Id == noteId && note.BookId == bookId)
-            .ExecuteDeleteAsync();
-        
-        if (deletedCount == 0)
+        bool deleted = await _notes.DeleteNoteAsync(bookId, noteId, CurrentUserId);
+        if (!deleted)
         {
             return NotFound();
         }
 
         return NoContent();
-        
     }
 
     [HttpGet]
-    public async Task<ActionResult<List<BookResponse>>> GetAll([FromQuery] BookStatus? status, [FromQuery] string? search, int page = 1, int pageSize = 8)
+    public async Task<ActionResult<List<BookResponse>>> GetAll(
+        [FromQuery] BookStatus? status, [FromQuery] string? search, int page = 1, int pageSize = 8)
     {
         if (page < 1 || pageSize < 1)
         {
@@ -121,49 +108,17 @@ public class BookController : ControllerBase
             return BadRequest("The requested page is too large");
         }
 
-        var query = MyBooks();
+        var books = await _books.GetBooksAsync(
+            CurrentUserId, status, search, (int)offset, pageSize);
 
-        if (status.HasValue)
-        {
-            query = query
-            .Where(book => book.Status == status.Value);
-        }
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var term = search.Trim()
-            .Replace("!", "!!")
-            .Replace("%", "!%")
-            .Replace("_", "!_");
-
-            var pattern = $"%{term}%";
-
-            query = query.Where(book =>
-                EF.Functions.ILike(book.Title, pattern, "!") ||
-                EF.Functions.ILike(book.Author, pattern, "!"));
-        }
-
-        var books = await query
-            .OrderBy(book => book.Id)
-            .Select(book => new BookResponse
-            {
-                Id = book.Id,
-                Title = book.Title,
-                Author = book.Author,
-                Status = book.Status,
-            })
-            .Skip((int)offset)
-            .Take(pageSize)
-            .ToListAsync();
-
-        return books;
+        return Ok(books.Select(ToResponse).ToList());
 
     }
 
-    [HttpGet("{id:int}")]
-    public async Task<ActionResult<BookResponse>> GetById(int id)
+    [HttpGet("{bookId:int}")]
+    public async Task<ActionResult<BookResponse>> GetById(int bookId)
     {
-        var book = await MyBooks().SingleOrDefaultAsync(book => book.Id == id);
+        var book = await _books.GetBookAsync(bookId, CurrentUserId);
 
         if (book is null)
         {
@@ -173,15 +128,13 @@ public class BookController : ControllerBase
         return ToResponse(book);
     }
 
-    [HttpDelete("{id:int}")]
-    public async Task<IActionResult> Delete(int id)
+    [HttpDelete("{bookId:int}")]
+    public async Task<IActionResult> Delete(int bookId)
     {
 
-        var deletedCount = await MyBooks()
-            .Where(book => book.Id == id)
-            .ExecuteDeleteAsync();
+        bool deleted = await _books.DeleteBookAsync(bookId, CurrentUserId);
 
-        if (deletedCount == 0)
+        if (!deleted)
         {
             return NotFound();
         }
@@ -190,8 +143,8 @@ public class BookController : ControllerBase
 
     }
 
-    [HttpPatch("{id:int}/status")]
-    public async Task<ActionResult<BookResponse>> PatchStatus(int id, [FromQuery] BookStatus? status)
+    [HttpPatch("{bookId:int}/status")]
+    public async Task<ActionResult<BookResponse>> PatchStatus(int bookId, [FromQuery] BookStatus? status)
     {
 
         if (status == null)
@@ -199,32 +152,27 @@ public class BookController : ControllerBase
             return BadRequest("Book status is required");
         }
 
-        var book = await MyBooks().FirstOrDefaultAsync(book => book.Id == id);
+        var book = await _books.UpdateStatusAsync(bookId, CurrentUserId, status.Value);
 
         if (book == null)
         {
             return NotFound();
         }
 
-        book.Status = status.Value;
-        await _db.SaveChangesAsync();
         return ToResponse(book);
     }
 
-    [HttpPut("{id:int}")]
-    public async Task<ActionResult<BookResponse>> Put(int id, [FromBody] BookRequest request)
+    [HttpPut("{bookId:int}")]
+    public async Task<ActionResult<BookResponse>> Put(int bookId, [FromBody] BookRequest request)
     {
-        var book = await MyBooks().FirstOrDefaultAsync(book => book.Id == id);
+        var book = await _books.UpdateBookAsync(
+            bookId, CurrentUserId, request.Title, request.Author);
 
         if (book == null)
         {
             return NotFound();
         }
-
-        book.Title = request.Title;
-        book.Author = request.Author;
-
-        await _db.SaveChangesAsync();
+        
         return ToResponse(book);
     }
 
@@ -233,20 +181,11 @@ public class BookController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<BookResponse>> Post([FromBody] BookRequest request)
     {
-
-        var book = new Book
-        {
-            Title = request.Title,
-            Author = request.Author,
-            OwnerId = CurrentUserId
-        };
-
-        _db.Books.Add(book);
-        await _db.SaveChangesAsync();
+        var book = await _books.PostBookAsync(request.Title, request.Author, CurrentUserId);
 
         return CreatedAtAction(
             nameof(GetById),
-            new { id = book.Id },
+            new { bookId = book.Id },
             ToResponse(book));
 
     }

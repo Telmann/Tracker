@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Tracker.Data;
 using Microsoft.AspNetCore.Identity;
+using Tracker.Repositories;
+using Tracker.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +24,11 @@ builder.Services.AddIdentityApiEndpoints<IdentityUser>()
     .AddEntityFrameworkStores<BooksDbContext>();
 
 // .
+builder.Services.AddScoped<BookNotesRepository>();
+builder.Services.AddScoped<BookNotesService>();
+
+builder.Services.AddScoped<BookRepository>();
+builder.Services.AddScoped<BookService>();
 
 var app = builder.Build();
 
